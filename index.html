@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flappy Fly - Minimalist Neon Edition</title>
+    <style>
+        body {
+            margin: 0;
+            background: #08080a;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+            touch-action: none;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            color: #ffffff;
+        }
+        .game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            max-width: 480px;
+            max-height: 800px;
+            box-shadow: 0 15px 40px rgba(0,0,0,0.8);
+            overflow: hidden;
+            background: #000;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+    </style>
+</head>
+<body>
+
+<div class="game-container">
+    <canvas id="gameCanvas" width="480" height="800"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let gameState = 'START';
+let score = 0;
+let highScore = localStorage.getItem('flappyFlyHighScoreMinimal') || 0;
+
+let windTrail = [];
+let floatingScores = [];
+
+let fly = {
+    x: 100,
+    y: 350,
+    r: 25,
+    vy: 0,
+    gravity: 0.46,
+    lift: -7.8,
+    wingAngle: 0,
+    rotation: 0,
+    consecutiveFlaps: 0, 
+    sweatTimer: 0,       
+    crashedSwatter: null,
+    ghostY: 0,           
+    ghostAlpha: 1.0      
+};
+
+let swatters = [];
+let swatterWidth = 55;
+let baseSwatterGap = 220;
+let baseSwatterSpeed = 4.0;
+let spawnTimer = 0;
+
+let currentLevel = 0;
+
+let abstractThemes = [
+    { name: "NEÓN SILENCIOSO", bg: '#0d0d12', brushColor: 'rgba(120, 120, 135, 0.18)', accent: '#00ffff', swatter: '#ff0055', border: '#00ffff' },
+    { name: "ABSTRACCIÓN GRIS", bg: '#101015', brushColor: 'rgba(150, 150, 165, 0.22)', accent: '#39ff14', swatter: '#9400ff', border: '#39ff14' },
+    { name: "PULSO ZEN", bg: '#09090c', brushColor: 'rgba(100, 100, 115, 0.15)', accent: '#ffea00', swatter: '#00ffcc', border: '#ffea00' },
+    { name: "ECLIPSE NEÓN", bg: '#120d14', brushColor: 'rgba(135, 130, 150, 0.20)', accent: '#ff00aa', swatter: '#0055ff', border: '#ff00aa' }
+];
+let activeTheme = abstractThemes[0];
+
+let brushStrokes = [];
+function generateBrushStrokes() {
+    brushStrokes = [];
+    for (let i = 0; i < 7; i++) {
+        brushStrokes.push({
+            x: Math.random() * canvas.width,
+            y: Math.random() * (canvas.height - 200) + 100,
+            w: Math.random() * 180 + 100,
+            h: Math.random() * 40 + 15,
+            angle: (Math.random() - 0.5) * 0.8
+        });
+    }
+}
+
+function updateTheme() {
+    let index = currentLevel % abstractThemes.length;
+    activeTheme = abstractThemes[index];
+    generateBrushStrokes();
+}
+
+function drawBackground() {
+    ctx.fillStyle = activeTheme.bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.fillStyle = activeTheme.brushColor;
+    brushStrokes.forEach(stroke => {
+        ctx.save();
+        ctx.translate(stroke.x, stroke.y);
+        ctx.rotate(stroke.angle);
+        ctx.beginPath();
+        ctx.roundRect(-stroke.w / 2, -stroke.h / 2, stroke.w, stroke.h, stroke.h / 2);
+        ctx.fill();
+        ctx.restore();
+    });
+    ctx.restore();
+
+    ctx.fillStyle = '#050507';
+    ctx.fillRect(0, 0, canvas.width, 90);
+    ctx.strokeStyle = activeTheme.border;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 0, canvas.width, 90);
+
+    ctx.fillRect(0, canvas.height - 50, canvas.width, 50);
+    ctx.strokeRect(0, canvas.height - 50, canvas.width, 50);
+
+    // Título limpio mostrando únicamente "Fase X"
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 17px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#000';
+    ctx.shadowBlur = 4;
+    ctx.fillText(`Fase ${currentLevel + 1}`, canvas.width / 2, 55);
+    ctx.shadowBlur = 0;
+}
+
+function updateAndDrawWindTrail() {
+    if (gameState === 'PLAYING') {
+        windTrail.push({
+            x: fly.x - 18,
+            y: fly.y + (Math.random() * 6 - 3),
+            r: Math.random() * 8 + 4,
+            alpha: 0.5
+        });
+    }
+
+    for (let i = windTrail.length - 1; i >= 0; i--) {
+        let p = windTrail[i];
+        p.x -= (baseSwatterSpeed + currentLevel * 0.4) * 0.9;
+        p.r += 0.3;
+        p.alpha -= 0.05;
+
+        if (p.alpha <= 0) {
+            windTrail.splice(i, 1);
+        } else {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fillStyle = activeTheme.accent;
+            ctx.globalAlpha = p.alpha;
+            ctx.fill();
+            ctx.restore();
+        }
+    }
+}
+
+function drawGhostFly() {
+    if (gameState === 'GAMEOVER') {
+        fly.ghostY -= 1.2; 
+        fly.ghostAlpha = Math.max(0, fly.ghostAlpha - 0.008);
+
+        ctx.save();
+        ctx.translate(fly.x, fly.y + fly.ghostY);
+        ctx.globalAlpha = fly.ghostAlpha;
+
+        ctx.fillStyle = 'rgba(200, 240, 255, 0.45)';
+        ctx.strokeStyle = '#00ffff';
+        ctx.lineWidth = 2.5;
+
+        ctx.beginPath();
+        ctx.ellipse(0, 12, 19, 20, 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, -3, 14, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, -18, 15, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(-7, -19, 4, Math.PI, 0, false);
+        ctx.arc(7, -19, 4, Math.PI, 0, false);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffea00';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(0, -38, 10, 4, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.restore();
+    }
+}
+
+function drawFly() {
+    ctx.save();
+    
+    if (gameState === 'GAMEOVER' && fly.crashedSwatter) {
+        let s = fly.crashedSwatter;
+        let renderX = s.x + swatterWidth / 2;
+        let renderY = fly.y; 
+
+        ctx.translate(renderX, renderY);
+
+        ctx.fillStyle = '#111111';
+        ctx.strokeStyle = activeTheme.accent;
+        ctx.lineWidth = 3;
+
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 22, 55, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#2d2d3d';
+        ctx.beginPath();
+        ctx.arc(-10, -35, 10, 0, Math.PI * 2);
+        ctx.arc(12, 30, 12, 0, Math.PI * 2);
+        ctx.arc(-8, 40, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-6, -10, 5, 0, Math.PI * 2);
+        ctx.arc(6, -10, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#000000';
+        ctx.beginPath();
+        ctx.arc(-6, -10, 2, 0, Math.PI * 2);
+        ctx.arc(6, -10, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        drawGhostFly();
+
+        ctx.save();
+        ctx.font = '900 32px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffea00';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 5;
+        let signX = fly.crashedSwatter.x + swatterWidth + 40;
+        let signY = fly.y;
+        ctx.strokeText("💥 ZAM!", signX, signY);
+        ctx.fillText("💥 ZAM!", signX, signY);
+        ctx.restore();
+
+    } else {
+        ctx.translate(fly.x, fly.y);
+        fly.rotation = Math.min(Math.max(fly.vy * 0.045, -0.45), 0.65);
+        ctx.rotate(fly.rotation);
+
+        fly.wingAngle += 1.2;
+        let wingOffset = Math.sin(fly.wingAngle) * 18;
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 3;
+
+        ctx.save();
+        ctx.translate(-6, -8);
+        ctx.rotate(-0.4 + wingOffset * 0.04);
+        ctx.beginPath();
+        ctx.ellipse(-18, -14, 22, 11, -0.5, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(6, -8);
+        ctx.rotate(0.4 - wingOffset * 0.04);
+        ctx.beginPath();
+        ctx.ellipse(18, -14, 22, 11, 0.5, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.ellipse(0, 12, 19, 20, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#2d2d3d';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.strokeStyle = activeTheme.accent;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-13, 7); ctx.lineTo(13, 7);
+        ctx.moveTo(-14, 15); ctx.lineTo(14, 15);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, -3, 14, 0, Math.PI * 2);
+        ctx.fillStyle = '#454559';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, -18, 15, 0, Math.PI * 2);
+        ctx.fillStyle = '#1c1c24';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-7, -19, 8.5, 0, Math.PI * 2);
+        ctx.arc(7, -19, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(-7, -19, 8.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(7, -19, 8.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#000000';
+        ctx.beginPath();
+        ctx.arc(-6, -19, 4, 0, Math.PI * 2);
+        ctx.arc(8, -19, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-7.5, -20.5, 1.4, 0, Math.PI * 2);
+        ctx.arc(6.5, -20.5, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#1c1c24';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, -10, 4, 0, Math.PI);
+        ctx.fill(); ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(-18, 2, 5.5, 0, Math.PI * 2);
+        ctx.arc(18, 2, 5.5, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+
+        if (fly.sweatTimer > 0) {
+            ctx.fillStyle = activeTheme.accent;
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+
+            ctx.beginPath();
+            ctx.arc(16, -26, 4.5, 0, Math.PI * 2);
+            ctx.fill(); ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(16, -17, 3.5, 0, Math.PI * 2);
+            ctx.fill(); ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(15, -27, 1.2, 0, Math.PI * 2);
+            ctx.arc(15, -18, 1, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    ctx.restore();
+}
+
+function spawnSwatter() {
+    let minHeight = 100;
+    let maxHeight = canvas.height - 280;
+    let topHeight = Math.floor(Math.random() * (maxHeight - minHeight + 1)) + minHeight;
+    let currentGap = Math.max(130, baseSwatterGap - (currentLevel * 12));
+
+    swatters.push({
+        x: canvas.width,
+        top: topHeight,
+        bottom: canvas.height - (topHeight + currentGap),
+        passed: false
+    });
+}
+
+function drawComicSwatterVertical(x, y, w, h) {
+    ctx.fillStyle = activeTheme.swatter;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillRect(x, y, w, h);
+
+    ctx.strokeStyle = activeTheme.border;
+    ctx.lineWidth = 1.5;
+    let cellW = 10;
+    let cellH = 14;
+
+    for (let cx = x + 4; cx < x + w - 4; cx += cellW) {
+        for (let cy = y + 4; cy < y + h - 4; cy += cellH) {
+            ctx.strokeRect(cx, cy, cellW, cellH);
+        }
+    }
+}
+
+function drawSwatters() {
+    swatters.forEach(s => {
+        let netHeight = s.top - 40;
+
+        ctx.fillStyle = activeTheme.border;
+        ctx.fillRect(s.x + swatterWidth / 2 - 6, 0, 12, netHeight);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(s.x + swatterWidth / 2 - 6, 0, 12, netHeight);
+
+        drawComicSwatterVertical(s.x, netHeight, swatterWidth, 110);
+
+        let bottomY = canvas.height - s.bottom;
+        let bottomNetHeight = s.bottom - 40;
+
+        ctx.fillStyle = activeTheme.border;
+        ctx.fillRect(s.x + swatterWidth / 2 - 6, bottomY + 110, 12, bottomNetHeight);
+        ctx.strokeRect(s.x + swatterWidth / 2 - 6, bottomY + 110, 12, bottomNetHeight);
+
+        drawComicSwatterVertical(s.x, bottomY, swatterWidth, 110);
+    });
+}
+
+// Coordenadas del botón independiente de reinicio en Game Over
+const restartButtonArea = {
+    x: 90,
+    y: 530,
+    w: 300,
+    h: 60
+};
+
+function drawUI() {
+    ctx.save();
+    if (gameState === 'START') {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#00ffff';
+        ctx.font = '900 42px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.shadowColor = '#000';
+        ctx.shadowBlur = 8;
+        ctx.fillText("FLAPPY FLY", canvas.width / 2, canvas.height / 2 - 70);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 18px system-ui, sans-serif';
+        ctx.fillText("Edición Neón Minimalista Abstracta", canvas.width / 2, canvas.height / 2 - 20);
+        ctx.fillText("¡La mosca gordita y su fantasma al cielo!", canvas.width / 2, canvas.height / 2 + 20);
+
+        ctx.fillStyle = '#39ff14';
+        ctx.font = '900 22px system-ui, sans-serif';
+        ctx.fillText("¡TOCA PARA JUGAR!", canvas.width / 2, canvas.height / 2 + 90);
+    } else if (gameState === 'PLAYING') {
+        ctx.fillStyle = '#ffea00';
+        ctx.font = '900 48px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.shadowColor = '#000';
+        ctx.shadowBlur = 4;
+        ctx.fillText(score, canvas.width / 2, 175);
+
+        floatingScores.forEach(fs => {
+            ctx.save();
+            ctx.globalAlpha = fs.alpha;
+            ctx.fillStyle = '#39ff14';
+            ctx.font = `900 32px system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText(fs.text, fs.x, fs.y);
+            ctx.restore();
+        });
+    } else if (gameState === 'GAMEOVER') {
+        ctx.fillStyle = '#ff0055';
+        ctx.font = '900 44px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.shadowColor = '#000';
+        ctx.shadowBlur = 8;
+        ctx.fillText("¡K.O.!", canvas.width / 2, canvas.height / 2 - 90);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '900 22px system-ui, sans-serif';
+        ctx.fillText(`Superados: ${score}`, canvas.width / 2, canvas.height / 2 - 35);
+        ctx.fillText(`Fase: ${currentLevel + 1} | Récord: ${highScore}`, canvas.width / 2, canvas.height / 2 + 5);
+
+        // Dibujar el botón dedicado independiente de reinicio
+        ctx.save();
+        ctx.fillStyle = '#00ffff';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.roundRect(restartButtonArea.x, restartButtonArea.y, restartButtonArea.w, restartButtonArea.h, 16);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#000000';
+        ctx.font = '900 20px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText("🔄 REINICIAR", canvas.width / 2, restartButtonArea.y + restartButtonArea.h / 2);
+        ctx.restore();
+    }
+    ctx.restore();
+}
+
+function render() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawBackground();
+    updateAndDrawWindTrail();
+    drawSwatters();
+    drawFly();
+    drawUI();
+}
+
+function loop() {
+    updateGame();
+    render();
+    requestAnimationFrame(loop);
+}
+
+function updateGame() {
+    if (gameState === 'PLAYING') {
+        fly.vy += fly.gravity;
+        fly.y += fly.vy;
+
+        if (fly.sweatTimer > 0) {
+            fly.sweatTimer--;
+        }
+
+        if (fly.y + fly.r >= canvas.height - 50) {
+            fly.y = canvas.height - 50 - fly.r;
+            fly.crashedSwatter = null;
+            gameOver();
+        }
+        if (fly.y - fly.r <= 90) {
+            fly.y = 90 + fly.r;
+            fly.vy = 0;
+        }
+
+        spawnTimer++;
+        let spawnThreshold = Math.max(45, 80 - (currentLevel * 6));
+        if (spawnTimer > spawnThreshold) {
+            spawnSwatter();
+            spawnTimer = 0;
+        }
+
+        let currentSpeed = baseSwatterSpeed + (currentLevel * 0.45);
+
+        for (let i = swatters.length - 1; i >= 0; i--) {
+            swatters[i].x -= currentSpeed;
+
+            let netHeight = swatters[i].top - 40;
+            let bottomY = canvas.height - swatters[i].bottom;
+
+            let hitsTop = (fly.x + fly.r > swatters[i].x && fly.x - fly.r < swatters[i].x + swatterWidth && fly.y - fly.r < netHeight + 110);
+            let hitsBottom = (fly.x + fly.r > swatters[i].x && fly.x - fly.r < swatters[i].x + swatterWidth && fly.y + fly.r > bottomY);
+
+            if (hitsTop || hitsBottom) {
+                fly.crashedSwatter = swatters[i];
+                gameOver();
+            }
+
+            if (!swatters[i].passed && swatters[i].x + swatterWidth < fly.x) {
+                score++;
+                swatters[i].passed = true;
+                
+                if (score % 20 === 0) {
+                    currentLevel++;
+                    updateTheme();
+                }
+
+                floatingScores.push({
+                    x: fly.x,
+                    y: fly.y - 30,
+                    text: "+1",
+                    alpha: 1.0
+                });
+
+                if (score > highScore) {
+                    highScore = score;
+                    localStorage.setItem('flappyFlyHighScoreMinimal', highScore);
+                }
+            }
+
+            if (swatters[i].x + swatterWidth < 0) {
+                swatters.splice(i, 1);
+            }
+        }
+
+        for (let i = floatingScores.length - 1; i >= 0; i--) {
+            let fs = floatingScores[i];
+            fs.y -= 1.5;
+            fs.alpha -= 0.03;
+            if (fs.alpha <= 0) {
+                floatingScores.splice(i, 1);
+            }
+        }
+    }
+}
+
+function handleCanvasClick(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const canvasX = (clientX - rect.left) * scaleX;
+    const canvasY = (clientY - rect.top) * scaleY;
+
+    if (gameState === 'START') {
+        gameState = 'PLAYING';
+        resetGame();
+    } else if (gameState === 'PLAYING') {
+        fly.vy = fly.lift;
+        fly.consecutiveFlaps++;
+        if (fly.consecutiveFlaps >= 2) {
+            fly.sweatTimer = 45; 
+        }
+    } else if (gameState === 'GAMEOVER') {
+        // Validar si se presionó exactamente dentro del área del botón de reinicio
+        if (
+            canvasX >= restartButtonArea.x &&
+            canvasX <= restartButtonArea.x + restartButtonArea.w &&
+            canvasY >= restartButtonArea.y &&
+            canvasY <= restartButtonArea.y + restartButtonArea.h
+        ) {
+            gameState = 'PLAYING';
+            resetGame();
+        }
+    }
+}
+
+function resetGame() {
+    fly.y = 350;
+    fly.vy = 0;
+    fly.consecutiveFlaps = 0;
+    fly.sweatTimer = 0;
+    fly.crashedSwatter = null;
+    fly.ghostY = 0;
+    fly.ghostAlpha = 1.0;
+    swatters = [];
+    windTrail = [];
+    floatingScores = [];
+    score = 0;
+    currentLevel = 0;
+    updateTheme();
+    spawnTimer = 0;
+}
+
+function gameOver() {
+    gameState = 'GAMEOVER';
+}
+
+setInterval(() => {
+    if (gameState === 'PLAYING') {
+        fly.consecutiveFlaps = 0;
+    }
+}, 500);
+
+window.addEventListener('keydown', e => {
+    if (e.code === 'Space') {
+        if (gameState === 'START' || gameState === 'PLAYING') {
+            fly.vy = fly.lift;
+            fly.consecutiveFlaps++;
+            if (fly.consecutiveFlaps >= 2) fly.sweatTimer = 45;
+        } else if (gameState === 'GAMEOVER') {
+            gameState = 'PLAYING';
+            resetGame();
+        }
+        e.preventDefault();
+    }
+});
+
+canvas.addEventListener('pointerdown', e => {
+    handleCanvasClick(e.clientX, e.clientY);
+    e.preventDefault();
+});
+
+resetGame();
+gameState = 'START';
+loop();
+</script>
+
+</body>
+</html>
